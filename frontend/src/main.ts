@@ -1600,6 +1600,10 @@ function handleServerMessage(message: ServerMessage): void {
     return;
   }
   if (type === 'status') {
+    if (message.event === 'kex_negotiated' && message.message) {
+      event(bilingual(`密钥交换算法（KEX）：${message.message}`, `Key exchange algorithm (KEX): ${message.message}`), 'protocol');
+      return;
+    }
     const text = bilingualServerMessage(message.message, message.event, 'SSH handshake in progress');
     event(text, message.event ?? 'status');
     updateConnectionStatus(messageTranslation(text));
@@ -1637,9 +1641,10 @@ async function handleSocketData(data: string | ArrayBuffer | Blob, activeSocket:
   else terminal.write(decoder.decode(bytes, { stream: true }));
 }
 
-function sendTerminalData(data: string): void {
-  if (socket?.readyState !== WebSocket.OPEN || connectionState !== 'connected' || !data) return;
+function sendTerminalData(data: string): boolean {
+  if (socket?.readyState !== WebSocket.OPEN || connectionState !== 'connected' || !data) return false;
   socket.send(JSON.stringify({ type: 'input', data }));
+  return true;
 }
 
 function failActiveConnection(activeSocket: WebSocket | null, closeReason: string, displayReason: LocalizedMessage): void {
