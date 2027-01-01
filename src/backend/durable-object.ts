@@ -9,6 +9,7 @@ import { SSHAuth } from '../ssh/auth';
 import { readKeychainKey } from '../accounts/keychain';
 import { readJumpHost } from '../accounts/hosts';
 import { APIError } from '../accounts/http';
+import { executeTask, nextTick, schedule } from '../tasks/scheduler';
 import { ForwardingState } from '../forwarding/state';
 import { FORWARD_RETENTION_MS, previewError } from '../forwarding/security';
 
@@ -75,6 +76,19 @@ export class SSHSessionDO implements DurableObject {
     if (url.pathname === '/preview-launch' || url.pathname === '/preview-http') return this.forwarding.preview(request);
     const accountId = request.headers.get('x-account-id');
     if (!accountId) return Response.json({ error: 'Authentication required' }, { status: 401 });
+    if (url.pathname === '/task-clock' && request.method === 'POST' && this.env.TASK_SCHEDULER === 'alarm') {
+      if (await this.state.storage.getAlarm() === null) {
+        await this.state.storage.put('task-clock', true);
+        await this.state.storage.setAlarm(nextTick(Date.now()));
+      }
+      return new Response(null, { status: 204 });
+    }
+    if (url.pathname === '/task' && request.method === 'POST') {
+      const pending: PendingConnection = { cancelled: false, closedSockets: new WeakSet() };
+      const started = await executeTask(this.env, accountId, await request.json(), (addresses, port) =>
+        this.openVerifiedAddress(addresses, port, pending));
+      return Response.json({ started });
+    }
     // 已认证的密钥库 API 通过 binding 调用，不创建 SSH 会话或写入存储。
     if (url.pathname === '/keychain-key-info' && request.method === 'POST') {
       const { privateKey, passphrase } = await request.json<{ privateKey: string; passphrase: string }>();
@@ -295,6 +309,16 @@ export class SSHSessionDO implements DurableObject {
   }
 
   async alarm(): Promise<void> {
+    // 只有命名时钟对象会带此标记，不占用 SSH 会话对象自己的票据清理闹钟。
+    if (await this.state.storage.get('task-clock')) {
+      if (this.env.TASK_SCHEDULER === 'alarm') {
+        // 先续约再调度，单台 SSH 故障不会中断后续扫描。始终对齐五分钟整档。
+        const now = Date.now();
+        await this.state.storage.setAlarm(nextTick(now));
+        await schedule(this.env, now);
+      }
+      return;
+    }
     await this.state.storage.delete(TICKET_STORAGE_KEY);
     await this.state.storage.delete('account-id');
   }

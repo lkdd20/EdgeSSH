@@ -45,6 +45,7 @@ export interface SSHConnectionConfig {
   command?: string;
   timeoutMs?: number;
   jumpHostId?: string;
+  probeExitIp?: boolean;
   jumpFingerprint?: string;
   jumpHosts?: SSHJumpHost[];
 }
@@ -72,6 +73,7 @@ export interface Env {
   SSH_SESSIONS: DurableObjectNamespace;
   ASSETS?: Fetcher;
   CONNECT_TIMEOUT_MS?: string;
+  TASK_SCHEDULER?: 'cron' | 'alarm';
 }
 
 export const SSH_MSG_DISCONNECT = 1;
@@ -135,13 +137,15 @@ function isValidHost(host: string): boolean {
 
 export function parseConnectMessage(value: unknown): SSHConnectionConfig {
   if (value && typeof value === 'object' && 'jumpHostId' in value) {
-    const { jumpHostId, jumpFingerprint, ...target } = value as Record<string, unknown>;
+    const { jumpHostId, jumpFingerprint, probeExitIp, ...target } = value as Record<string, unknown>;
     if (typeof jumpHostId !== 'string' || !HOST_ID_RE.test(jumpHostId)) throw new Error('Invalid SSH jump host ID');
     if (jumpFingerprint !== undefined && (typeof jumpFingerprint !== 'string' || !FINGERPRINT_RE.test(jumpFingerprint))) {
       throw new Error('Invalid jump host fingerprint');
     }
     // 只允许一种路由来源，不能混用已保存跳板和内联链。
-    return { ...parseEndpoint(target), jumpHostId, ...(jumpFingerprint ? { jumpFingerprint } : {}) };
+    const config = parseEndpoint(target);
+    if (probeExitIp !== undefined && (typeof probeExitIp !== 'boolean' || config.mode)) throw new Error('Invalid exit IP probe');
+    return { ...config, jumpHostId, ...(jumpFingerprint ? { jumpFingerprint } : {}), ...(probeExitIp ? { probeExitIp } : {}) };
   }
   if (!value || typeof value !== 'object' || !('jumpHosts' in value)) return parseEndpoint(value);
   const { jumpHosts, ...target } = value;
